@@ -20,3 +20,9 @@ export async function updateMeal(req: Request, res: Response) {
   const meal = await mealService.updateMeal(req.userId!, mealId, data);
   return res.json(meal);
 }
+
+export async function deleteMeal(req: Request, res: Response) {
+  const mealId = parsePositiveId(req.params.id, 'ID da refeição');
+  await mealService.deleteMeal(req.userId!, mealId);
+  return res.sendStatus(204);
+}

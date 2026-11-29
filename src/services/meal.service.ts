@@ -44,6 +44,22 @@ export async function listMeals(userId: number): Promise<MealSummaryDTO[]> {
   });
 }
 
+async function findOwnedMeal(
+  tx: Prisma.TransactionClient,
+  userId: number,
+  mealId: number,
+) {
+  const meal = await tx.meal.findFirst({
+    where: { id: mealId, userId },
+  });
+
+  if (!meal) {
+    throw new HttpError(404, 'Refeição não encontrada.');
+  }
+
+  return meal;
+}
+
 function consolidateItems(items: CreateMealDTO['items']) {
   const gramsByFoodId = new Map<number, number>();
   for (const item of items) {
@@ -124,13 +140,7 @@ export async function updateMeal(
   const uniqueItems = consolidateItems(data.items);
 
   return prisma.$transaction(async (tx) => {
-    const existing = await tx.meal.findFirst({
-      where: { id: mealId, userId },
-    });
-
-    if (!existing) {
-      throw new HttpError(404, 'Refeição não encontrada.');
-    }
+    await findOwnedMeal(tx, userId, mealId);
 
     const foods = await fetchOwnedFoodsOrThrow(tx, userId, uniqueItems);
 
@@ -152,5 +162,19 @@ export async function updateMeal(
     });
 
     return meal;
+  });
+}
+
+export async function deleteMeal(userId: number, mealId: number) {
+  return prisma.$transaction(async (tx) => {
+    await findOwnedMeal(tx, userId, mealId);
+
+    await tx.mealFood.deleteMany({
+      where: { mealId },
+    });
+
+    await tx.meal.delete({
+      where: { id: mealId },
+    });
   });
 }
