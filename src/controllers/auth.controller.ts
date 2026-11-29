@@ -13,11 +13,23 @@ export async function githubCallback(req: Request, res: Response) {
     throw new HttpError(400, 'Parâmetro "code" ausente.');
   }
 
-  const token = await authService.authenticateWithGithubCode(code);
-  res.redirect(`${env.frontendUrl}/?token=${token}`);
+  const authCode = await authService.authenticateWithGithubCode(code);
+  res.redirect(`${env.frontendUrl}/?code=${authCode}`);
 }
 
 export async function me(req: Request, res: Response) {
   const user = await authService.getUserProfileSummary(req.userId!);
   return res.json(user);
+}
+
+export async function exchangeCode(req: Request, res: Response) {
+  const code =
+    typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+
+  if (!code) {
+    throw new HttpError(400, 'Código de autenticação ausente.');
+  }
+
+  const token = authService.exchangeAuthCode(code);
+  return res.json({ token });
 }

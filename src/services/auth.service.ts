@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../prisma';
 import { env } from '../config/env';
@@ -6,6 +7,21 @@ import { HttpError } from '../middlewares/error.middleware';
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
 const GITHUB_USER_URL = 'https://api.github.com/user';
+
+const AUTH_CODE_TTL_MS = 60_000; // 60 segundos
+const pendingAuthCodes = new Map<
+  string,
+  { userId: number; expiresAt: number }
+>();
+
+function cleanupExpiredCodes() {
+  const now = Date.now();
+  for (const [code, entry] of pendingAuthCodes) {
+    if (entry.expiresAt <= now) {
+      pendingAuthCodes.delete(code);
+    }
+  }
+}
 
 export function getGithubAuthorizeUrl() {
   const params = new URLSearchParams({
@@ -73,7 +89,32 @@ export async function authenticateWithGithubCode(code: string) {
     },
   });
 
-  return jwt.sign({ sub: user.id }, env.jwtSecret, { expiresIn: '7d' });
+  cleanupExpiredCodes();
+  const authCode = crypto.randomBytes(32).toString('hex');
+  pendingAuthCodes.set(authCode, {
+    userId: user.id,
+    expiresAt: Date.now() + AUTH_CODE_TTL_MS,
+  });
+
+  return authCode;
+}
+
+export function exchangeAuthCode(code: string): string {
+  cleanupExpiredCodes();
+
+  const entry = pendingAuthCodes.get(code);
+  if (!entry) {
+    throw new HttpError(401, 'Código de autenticação inválido ou expirado.');
+  }
+
+  // Uso único: remove imediatamente para impedir reutilização
+  pendingAuthCodes.delete(code);
+
+  if (entry.expiresAt <= Date.now()) {
+    throw new HttpError(401, 'Código de autenticação expirado.');
+  }
+
+  return jwt.sign({ sub: entry.userId }, env.jwtSecret, { expiresIn: '7d' });
 }
 
 export async function getUserProfileSummary(userId: number) {
