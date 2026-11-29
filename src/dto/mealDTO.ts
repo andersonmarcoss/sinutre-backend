@@ -8,3 +8,5 @@ export interface CreateMealDTO {
     grams: number;
   }[];
 }
+
+export type UpdateMealDTO = CreateMealDTO;

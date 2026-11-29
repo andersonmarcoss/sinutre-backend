@@ -1,8 +1,8 @@
 import { prisma } from '../prisma';
-import { CreateMealDTO } from '../dto/mealDTO';
+import { CreateMealDTO, UpdateMealDTO } from '../dto/mealDTO';
 import { MealSummaryDTO } from '../dto/mealSummaryDTO';
 import { HttpError } from '../middlewares/error.middleware';
-import { MEAL_CHOICES, MealChoice } from '../constants/enums';
+import { Food, Prisma } from '@prisma/client';
 
 export async function listMeals(userId: number): Promise<MealSummaryDTO[]> {
   const meals = await prisma.meal.findMany({
@@ -44,75 +44,111 @@ export async function listMeals(userId: number): Promise<MealSummaryDTO[]> {
   });
 }
 
-export async function createMeal(userId: number, data: CreateMealDTO) {
-  const { type, eatTime, description, items } = data;
-
-  if (!MEAL_CHOICES.includes(type as MealChoice)) {
-    throw new HttpError(400, 'Categoria de refeição inválida.');
-  }
-
-  const parsedEatTime = new Date(eatTime);
-  if (!eatTime || Number.isNaN(parsedEatTime.getTime())) {
-    throw new HttpError(400, 'Data e horário da refeição são obrigatórios.');
-  }
-
-  if (!Array.isArray(items) || items.length === 0) {
-    throw new HttpError(400, 'Adicione pelo menos um alimento à refeição.');
-  }
-
+function consolidateItems(items: CreateMealDTO['items']) {
   const gramsByFoodId = new Map<number, number>();
   for (const item of items) {
-    if (!Number.isInteger(item.foodId) || item.foodId <= 0) {
-      throw new HttpError(400, 'Alimento inválido na lista de itens.');
-    }
-    if (typeof item.grams !== 'number' || !Number.isFinite(item.grams) || item.grams <= 0) {
-      throw new HttpError(400, 'A quantidade em gramas deve ser maior que zero.');
-    }
     gramsByFoodId.set(
       item.foodId,
       (gramsByFoodId.get(item.foodId) ?? 0) + item.grams,
     );
   }
+  return Array.from(gramsByFoodId, ([foodId, grams]) => ({ foodId, grams }));
+}
 
-  const uniqueItems = Array.from(gramsByFoodId, ([foodId, grams]) => ({
-    foodId,
-    grams,
-  }));
+async function fetchOwnedFoodsOrThrow(
+  tx: Prisma.TransactionClient,
+  userId: number,
+  uniqueItems: { foodId: number; grams: number }[],
+) {
+  const foods = await tx.food.findMany({
+    where: {
+      id: { in: uniqueItems.map((i) => i.foodId) },
+      userId,
+    },
+  });
+
+  if (foods.length !== uniqueItems.length) {
+    throw new HttpError(404, 'Alimento não encontrado.');
+  }
+
+  return foods;
+}
+
+function buildMealFoodsData(
+  mealId: number,
+  uniqueItems: { foodId: number; grams: number }[],
+  foods: Food[],
+) {
+  return uniqueItems.map((item) => {
+    const food = foods.find((f) => f.id === item.foodId)!;
+    return {
+      mealId,
+      foodId: food.id,
+      foodG: item.grams,
+      calories: (food.caloriesPer100g * item.grams) / 100,
+      carbs: (food.carbsPer100g * item.grams) / 100,
+      protein: (food.proteinPer100g * item.grams) / 100,
+      fat: (food.fatPer100g * item.grams) / 100,
+    };
+  });
+}
+
+export async function createMeal(userId: number, data: CreateMealDTO) {
+  const uniqueItems = consolidateItems(data.items);
 
   return prisma.$transaction(async (tx) => {
-    const foods = await tx.food.findMany({
-      where: {
-        id: { in: uniqueItems.map((i) => i.foodId) },
-        userId,
-      },
-    });
-
-    if (foods.length !== uniqueItems.length) {
-      throw new HttpError(404, 'Alimento não encontrado.');
-    }
+    const foods = await fetchOwnedFoodsOrThrow(tx, userId, uniqueItems);
 
     const meal = await tx.meal.create({
       data: {
-        type,
-        eatTime: parsedEatTime,
-        description: description?.trim() || null,
+        type: data.type,
+        eatTime: new Date(data.eatTime),
+        description: data.description ?? null,
         userId,
       },
     });
 
     await tx.mealFood.createMany({
-      data: uniqueItems.map((item) => {
-        const food = foods.find((f) => f.id === item.foodId)!;
-        return {
-          mealId: meal.id,
-          foodId: food.id,
-          foodG: item.grams,
-          calories: (food.caloriesPer100g * item.grams) / 100,
-          carbs: (food.carbsPer100g * item.grams) / 100,
-          protein: (food.proteinPer100g * item.grams) / 100,
-          fat: (food.fatPer100g * item.grams) / 100,
-        };
-      }),
+      data: buildMealFoodsData(meal.id, uniqueItems, foods),
+    });
+
+    return meal;
+  });
+}
+
+export async function updateMeal(
+  userId: number,
+  mealId: number,
+  data: UpdateMealDTO,
+) {
+  const uniqueItems = consolidateItems(data.items);
+
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.meal.findFirst({
+      where: { id: mealId, userId },
+    });
+
+    if (!existing) {
+      throw new HttpError(404, 'Refeição não encontrada.');
+    }
+
+    const foods = await fetchOwnedFoodsOrThrow(tx, userId, uniqueItems);
+
+    const meal = await tx.meal.update({
+      where: { id: mealId },
+      data: {
+        type: data.type,
+        eatTime: new Date(data.eatTime),
+        description: data.description ?? null,
+      },
+    });
+
+    await tx.mealFood.deleteMany({
+      where: { mealId },
+    });
+
+    await tx.mealFood.createMany({
+      data: buildMealFoodsData(mealId, uniqueItems, foods),
     });
 
     return meal;

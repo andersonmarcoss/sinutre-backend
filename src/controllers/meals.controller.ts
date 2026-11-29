@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
 import * as mealService from '../services/meal.service';
+import { parsePositiveId } from '../utils/parseId';
+import { validateMeal } from '../validation/meal.validation';
 
 export async function listMeals(req: Request, res: Response) {
   const meals = await mealService.listMeals(req.userId!);
@@ -7,6 +9,14 @@ export async function listMeals(req: Request, res: Response) {
 }
 
 export async function createMeal(req: Request, res: Response) {
-  const meal = await mealService.createMeal(req.userId!, req.body);
+  const data = validateMeal(req.body);
+  const meal = await mealService.createMeal(req.userId!, data);
   return res.status(201).json(meal);
+}
+
+export async function updateMeal(req: Request, res: Response) {
+  const mealId = parsePositiveId(req.params.id, 'ID da refeição');
+  const data = validateMeal(req.body);
+  const meal = await mealService.updateMeal(req.userId!, mealId, data);
+  return res.json(meal);
 }
